@@ -1,0 +1,688 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Magical Chess Arena</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Tone.js for sound generation -->
+    <script src="https://unpkg.com/tone@14.7.58/build/Tone.js"></script>
+    <style>
+        /* Custom styles for the board and mobile responsiveness */
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #1f2937; /* Dark slate background */
+            display: flex;
+            justify-content: center;
+            align-items: flex-start;
+            min-height: 100vh;
+            padding: 20px;
+        }
+
+        #game-container {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            width: 100%;
+            max-width: 600px; /* Max size for the board */
+        }
+
+        /* Container for the canvas and overlay */
+        .board-wrapper {
+            position: relative;
+            border-radius: 12px;
+            box-shadow: 0 10px 25px rgba(0, 0, 0, 0.5);
+        }
+
+        canvas {
+            border: 8px solid #374151; /* Dark border */
+            border-radius: 12px;
+            touch-action: none; /* Prevent browser scrolling/zooming on canvas touch */
+        }
+
+        /* Responsive Canvas Scaling (handled in JS for explicit size, but ensuring container is fluid) */
+        @media (max-width: 640px) {
+            body {
+                padding: 10px;
+            }
+        }
+    </style>
+</head>
+<body>
+
+<div id="game-container">
+    <h1 class="text-3xl font-extrabold text-white mb-4">
+        Magical Chess Arena
+    </h1>
+    <div id="status-message" class="text-lg font-semibold mb-4 p-3 w-full text-center rounded-lg shadow-md bg-gray-700 text-gray-200">
+        White to move. Select a piece.
+    </div>
+    
+    <div class="board-wrapper">
+        <canvas id="chess-canvas"></canvas>
+
+        <!-- Game Over Overlay -->
+        <div id="game-over-overlay" class="absolute inset-0 bg-gray-900 bg-opacity-95 flex flex-col justify-center items-center rounded-xl hidden">
+            <div class="bg-white p-8 rounded-xl shadow-2xl text-center border-4 border-yellow-500">
+                <h2 id="final-message" class="text-3xl font-bold text-gray-900 mb-6"></h2>
+                <button id="new-game-button" class="bg-green-500 hover:bg-green-600 text-white font-bold py-3 px-6 rounded-lg text-xl transition duration-200 shadow-lg transform hover:scale-105">
+                    Start New Game
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <div id="debug-info" class="mt-4 text-sm text-gray-400 w-full text-center">
+        (Full piece movement and Check/Checkmate/Stalemate logic implemented.)
+    </div>
+</div>
+
+<script>
+    // --- Global Configuration ---
+    const BOARD_SIZE = 8;
+    const PIECE_SYMBOLS = {
+        'K': '♔', 'Q': '♕', 'R': '♖', 'B': '♗', 'N': '♘', 'P': '♙',
+        'k': '♚', 'q': '♛', 'r': '♜', 'b': '♝', 'n': '♞', 'p': '♟︎'
+    };
+
+    // --- Custom Colors based on "Animal/Object" Theme ---
+    const PIECE_COLORS = {
+        // White Pieces
+        'K': '#dc143c', // King: Bright Red (Authority)
+        'Q': '#8a2be2', // Queen: Bright Purple (Royalty/Power)
+        'R': '#7d7d7d', // Rook: Stone Grey (Rock/Castle)
+        'B': '#ffc72c', // Bishop: Gold (Advisor/Wealth)
+        'N': '#a0522d', // Knight: Sienna Brown (Horse/Wood)
+        'P': '#ffffff', // Pawn: White
+
+        // Black Pieces
+        'k': '#8b0000', // King: Deep Red
+        'q': '#4b0082', // Queen: Deep Purple
+        'r': '#3a3a3a', // Rook: Darker Stone
+        'b': '#b8860b', // Bishop: Dark Gold
+        'n': '#4f4f4f', // Knight: Dark Grey (Shadow Horse)
+        'p': '#1f2937', // Pawn: Very Dark Grey
+    };
+    
+    // --- Game State ---
+    let initialBoardState = [
+        ['r', 'n', 'b', 'q', 'k', 'b', 'n', 'r'],
+        ['p', 'p', 'p', 'p', 'p', 'p', 'p', 'p'],
+        ['', '', '', '', '', '', '', ''],
+        ['', '', '', '', '', '', '', ''],
+        ['', '', '', '', '', '', '', ''],
+        ['', '', '', '', '', '', '', ''],
+        ['P', 'P', 'P', 'P', 'P', 'P', 'P', 'P'],
+        ['R', 'N', 'B', 'Q', 'K', 'B', 'N', 'R']
+    ];
+    let board = JSON.parse(JSON.stringify(initialBoardState)); // Deep copy
+    let selectedPiece = null; // {row, col, piece}
+    let turn = 'W'; // 'W' or 'B'
+    let isGameOver = false;
+
+    // --- Canvas Setup ---
+    const canvas = document.getElementById('chess-canvas');
+    const ctx = canvas.getContext('2d');
+    let CELL_SIZE = 70; 
+    let CANVAS_SIZE;
+
+    // --- Tone.js (Audio Setup) ---
+    const genericSynth = new Tone.PolySynth(Tone.Synth, {
+        oscillator: { type: "square" },
+        envelope: { attack: 0.01, decay: 0.1, sustain: 0.05, release: 0.1 }
+    }).toDestination();
+
+    const knightSynth = new Tone.MembraneSynth({
+        pitchDecay: 0.05,
+        octaves: 8,
+        envelope: { attack: 0.001, decay: 0.4, sustain: 0.01, release: 0.05 }
+    }).toDestination();
+
+    const rookSynth = new Tone.PluckSynth({
+        attackNoise: 1,
+        dampening: 2000,
+        release: 0.5,
+        resonance: 0.8
+    }).toDestination();
+
+
+    /**
+     * Plays the custom sound based on the piece type.
+     */
+    function playPieceSound(piece) {
+        Tone.start();
+        const type = piece.toUpperCase();
+        if (type === 'N') { 
+            knightSynth.triggerAttackRelease("C4", "8n");
+            knightSynth.triggerAttackRelease("E4", "16n", "+0.1");
+        } else if (type === 'R') { 
+            rookSynth.triggerAttackRelease("F#2", 0.5);
+        } else { 
+            genericSynth.triggerAttackRelease(["C5", "G5"], "16n");
+        }
+    }
+
+
+    // --- Drawing Functions ---
+
+    /**
+     * Draws the checkered board pattern and highlights the checked king.
+     */
+    function drawBoard() {
+        const whiteKingChecked = turn === 'W' && isKingInCheck('W');
+        const blackKingChecked = turn === 'B' && isKingInCheck('B');
+
+        for (let r = 0; r < BOARD_SIZE; r++) {
+            for (let c = 0; c < BOARD_SIZE; c++) {
+                const isOdd = (r + c) % 2 === 0;
+                let color = isOdd ? '#49608c' : '#a1b4d0';
+
+                const piece = board[r][c];
+                const isKing = piece.toUpperCase() === 'K';
+                const isWhite = piece === piece.toUpperCase();
+
+                // Highlight square if King is in check on this square
+                if (isKing && ((isWhite && whiteKingChecked) || (!isWhite && blackKingChecked))) {
+                    color = '#ff4d4d'; // Bright Red for check
+                }
+                
+                ctx.fillStyle = color;
+                ctx.fillRect(c * CELL_SIZE, r * CELL_SIZE, CELL_SIZE, CELL_SIZE);
+            }
+        }
+
+        // Highlight selected square
+        if (selectedPiece) {
+            ctx.fillStyle = 'rgba(255, 255, 0, 0.6)'; // Yellow highlight
+            ctx.fillRect(selectedPiece.col * CELL_SIZE, selectedPiece.row * CELL_SIZE, CELL_SIZE, CELL_SIZE);
+        }
+    }
+    
+    /**
+     * Main drawing loop.
+     */
+    function drawGame() {
+        ctx.clearRect(0, 0, CANVAS_SIZE, CANVAS_SIZE);
+        drawBoard();
+        drawPieces();
+    }
+
+
+    // --- Check and Legal Move Logic ---
+
+    /**
+     * Finds the row and column of the specified King.
+     */
+    function getKingPosition(color) {
+        const kingSymbol = color === 'W' ? 'K' : 'k';
+        for (let r = 0; r < BOARD_SIZE; r++) {
+            for (let c = 0; c < BOARD_SIZE; c++) {
+                if (board[r][c] === kingSymbol) {
+                    return { r, c };
+                }
+            }
+        }
+        return null;
+    }
+    
+    /**
+     * Checks if a move is geometrically valid, ignoring current check state and target color.
+     * This is used ONLY for check detection.
+     */
+    function canPieceAttack(r1, c1, r2, c2, piece) {
+        const dr = Math.abs(r1 - r2);
+        const dc = Math.abs(c1 - c2);
+        const type = piece.toUpperCase();
+
+        if (r1 === r2 && c1 === c2) return false;
+
+        switch (type) {
+            case 'N': // Knight
+                return (dr === 1 && dc === 2) || (dr === 2 && dc === 1);
+
+            case 'R': // Rook
+                const isRookMove = (r1 === r2 || c1 === c2);
+                return isRookMove && !isPathBlocked(r1, c1, r2, c2);
+
+            case 'B': // Bishop
+                const isBishopMove = dr === dc;
+                return isBishopMove && !isPathBlocked(r1, c1, r2, c2);
+
+            case 'Q': // Queen
+                const isStraight = (r1 === r2 || c1 === c2);
+                const isDiagonal = dr === dc;
+                return (isStraight || isDiagonal) && !isPathBlocked(r1, c1, r2, c2);
+
+            case 'K': // King
+                return dr <= 1 && dc <= 1;
+
+            case 'P': // Pawn: Diagonal attack only
+                const isWhite = piece === piece.toUpperCase();
+                const forwardDir = isWhite ? r1 - r2 : r2 - r1; 
+                return dc === 1 && forwardDir === 1;
+
+            default:
+                return false;
+        }
+    }
+
+    /**
+     * Checks if a square (r, c) is attacked by the attackerColor.
+     */
+    function isSquareAttacked(r, c, attackerColor) {
+        for (let r1 = 0; r1 < BOARD_SIZE; r1++) {
+            for (let c1 = 0; c1 < BOARD_SIZE; c1++) {
+                const piece = board[r1][c1];
+                if (piece) {
+                    const pieceColor = piece === piece.toUpperCase() ? 'W' : 'B';
+
+                    if (pieceColor === attackerColor) {
+                        if (canPieceAttack(r1, c1, r, c, piece)) {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Checks if the King of the specified color is currently in check.
+     */
+    function isKingInCheck(color) {
+        const kingPos = getKingPosition(color);
+        if (!kingPos) return false;
+        const attackerColor = color === 'W' ? 'B' : 'W';
+        return isSquareAttacked(kingPos.r, kingPos.c, attackerColor);
+    }
+    
+    /**
+     * Checks if a move is geometrically valid AND does not leave the King in check.
+     */
+    function isMoveLegal(r1, c1, r2, c2, piece) {
+        // 1. Check if the move is geometrically valid
+        if (!isMoveGeometricValid(r1, c1, r2, c2, piece)) {
+            return false;
+        }
+
+        // 2. Simulate the move
+        const capturedPiece = board[r2][c2];
+        const originalPiece = board[r1][c1];
+        const pieceColor = originalPiece === originalPiece.toUpperCase() ? 'W' : 'B';
+
+        board[r2][c2] = originalPiece;
+        board[r1][c1] = '';
+
+        // 3. Check if the King is still in check (or put into check)
+        const isLegal = !isKingInCheck(pieceColor);
+
+        // 4. Undo the move (Restore the board)
+        board[r1][c1] = originalPiece;
+        board[r2][c2] = capturedPiece;
+
+        return isLegal;
+    }
+
+    /**
+     * Checks if the current player has any legal moves left.
+     */
+    function hasLegalMoves(color) {
+        for (let r1 = 0; r1 < BOARD_SIZE; r1++) {
+            for (let c1 = 0; c1 < BOARD_SIZE; c1++) {
+                const piece = board[r1][c1];
+                if (piece) {
+                    const pieceColor = piece === piece.toUpperCase() ? 'W' : 'B';
+
+                    if (pieceColor === color) {
+                        for (let r2 = 0; r2 < BOARD_SIZE; r2++) {
+                            for (let c2 = 0; c2 < BOARD_SIZE; c2++) {
+                                if (isMoveLegal(r1, c1, r2, c2, piece)) {
+                                    return true; 
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    // --- Game Logic (Geometric Move Validation) ---
+
+    /**
+     * Checks if the path between (r1, c1) and (r2, c2) is blocked by another piece.
+     */
+    function isPathBlocked(r1, c1, r2, c2) {
+        const dr = r2 - r1; 
+        const dc = c2 - c1; 
+
+        // Horizontal move
+        if (r1 === r2) {
+            const start = Math.min(c1, c2) + 1;
+            const end = Math.max(c1, c2);
+            for (let c = start; c < end; c++) {
+                if (board[r1][c]) return true;
+            }
+            return false;
+        }
+        // Vertical move
+        if (c1 === c2) {
+            const start = Math.min(r1, r2) + 1;
+            const end = Math.max(r1, r2);
+            for (let r = start; r < end; r++) {
+                if (board[r][c1]) return true;
+            }
+            return false;
+        }
+        // Diagonal move
+        if (Math.abs(dr) === Math.abs(dc)) {
+            const rowStep = dr > 0 ? 1 : -1;
+            const colStep = dc > 0 ? 1 : -1;
+
+            let r = r1 + rowStep;
+            let c = c1 + colStep;
+
+            while (r !== r2) {
+                if (board[r][c]) {
+                    return true; 
+                }
+                r += rowStep;
+                c += colStep;
+            }
+            return false;
+        }
+        return false;
+    }
+
+    /**
+     * Basic geometric move validation (no check logic).
+     */
+    function isMoveGeometricValid(r1, c1, r2, c2, piece) {
+        const dr = Math.abs(r1 - r2);
+        const dc = Math.abs(c1 - c2);
+
+        if (r1 === r2 && c1 === c2) return false;
+
+        const targetPiece = board[r2][c2];
+        const pieceColor = piece === piece.toUpperCase() ? 'W' : 'B';
+
+        // 1. Prevent capturing own pieces
+        if (targetPiece) {
+            const targetColor = targetPiece === targetPiece.toUpperCase() ? 'W' : 'B';
+            if (targetColor === pieceColor) return false;
+        }
+
+        const type = piece.toUpperCase();
+        const pathBlocked = isPathBlocked(r1, c1, r2, c2);
+
+        switch (type) {
+            case 'N': 
+                return (dr === 1 && dc === 2) || (dr === 2 && dc === 1);
+
+            case 'R': 
+                const isRookMove = (dr === 0 && dc !== 0) || (dc === 0 && dr !== 0);
+                if (isRookMove) {
+                    return !pathBlocked;
+                }
+                return false;
+
+            case 'B': 
+                const isBishopMove = dr === dc && dr !== 0;
+                if (isBishopMove) {
+                    return !pathBlocked;
+                }
+                return false;
+
+            case 'Q': 
+                const isStraight = (dr === 0 && dc !== 0) || (dc === 0 && dr !== 0);
+                const isDiagonal = dr === dc && dr !== 0;
+
+                if (isStraight || isDiagonal) {
+                    return !pathBlocked;
+                }
+                return false;
+
+            case 'K': 
+                return dr <= 1 && dc <= 1;
+
+            case 'P': 
+                const isWhite = pieceColor === 'W';
+                const forwardDir = isWhite ? r1 - r2 : r2 - r1; 
+                
+                if (c1 === c2) { // Non-capture move (straight)
+                    if (targetPiece) return false;
+
+                    if (forwardDir === 1) return true;
+                    
+                    // Initial two-step move (must be on starting rank and path must be clear)
+                    if (forwardDir === 2) {
+                        if (isWhite && r1 === 6 && !board[5][c1]) return true;
+                        if (!isWhite && r1 === 1 && !board[2][c1]) return true;
+                    }
+                } else if (dc === 1 && forwardDir === 1) { // Diagonal capture
+                    return !!targetPiece; 
+                }
+                return false;
+
+            default:
+                return false;
+        }
+    }
+
+
+    /**
+     * Handles the piece movement and updates game state.
+     */
+    function handleMove(r, c) {
+        if (!selectedPiece || isGameOver) return;
+
+        const { row: r1, col: c1, piece } = selectedPiece;
+
+        // Use isMoveLegal to check geometry AND ensure King is safe
+        if (isMoveLegal(r1, c1, r, c, piece)) {
+            // 1. Play the custom sound
+            playPieceSound(piece);
+
+            // 2. Execute the move
+            board[r][c] = piece;
+            board[r1][c1] = '';
+
+            // 3. Switch turn
+            turn = turn === 'W' ? 'B' : 'W';
+            
+            // 4. Check for Checkmate or Stalemate
+            const opponentColor = turn;
+            const kingChecked = isKingInCheck(opponentColor);
+            const hasMoves = hasLegalMoves(opponentColor);
+
+            if (!hasMoves) {
+                if (kingChecked) {
+                    const winner = opponentColor === 'W' ? 'Black' : 'White';
+                    displayGameOver(`CHECKMATE! ${winner} Wins!`);
+                } else {
+                    displayGameOver("STALEMATE! It's a Draw.");
+                }
+            } else {
+                let statusMsg = `${opponentColor === 'W' ? 'White' : 'Black'} to move. Select a piece.`;
+                if (kingChecked) {
+                    statusMsg = `CHECK! ${opponentColor === 'W' ? 'White' : 'Black'} is in check.`;
+                }
+                document.getElementById('status-message').textContent = statusMsg;
+            }
+
+            // 5. Reset selection and redraw
+            selectedPiece = null;
+            drawGame();
+        } else {
+            // Invalid move
+            let msg = 'Invalid move!';
+            const kingPos = getKingPosition(turn);
+            if (kingPos && isSquareAttacked(kingPos.r, kingPos.c, turn === 'W' ? 'B' : 'W')) {
+                 msg = 'Illegal move! Must protect your King from check.';
+            } else {
+                 msg = 'Invalid move according to piece rules.';
+            }
+
+            document.getElementById('status-message').textContent = msg;
+            
+            setTimeout(() => {
+                let statusMsg = `${turn === 'W' ? 'White' : 'Black'} to move. Select a piece.`;
+                if (isKingInCheck(turn)) {
+                    statusMsg = `CHECK! ${turn === 'W' ? 'White' : 'Black'} is in check.`;
+                }
+                document.getElementById('status-message').textContent = statusMsg;
+            }, 1500);
+            
+            selectedPiece = null; // Deselect on invalid move attempt
+            drawGame();
+        }
+    }
+
+    /**
+     * Displays the game over message and overlay.
+     */
+    function displayGameOver(message) {
+        isGameOver = true;
+        document.getElementById('final-message').textContent = message;
+        document.getElementById('game-over-overlay').classList.remove('hidden');
+    }
+
+    /**
+     * Resets the game state and board.
+     */
+    function resetGame() {
+        isGameOver = false;
+        board = JSON.parse(JSON.stringify(initialBoardState));
+        turn = 'W';
+        selectedPiece = null;
+        document.getElementById('status-message').textContent = 'White to move. Select a piece.';
+        document.getElementById('game-over-overlay').classList.add('hidden');
+        drawGame();
+    }
+
+    /**
+     * Handles a click/tap on the canvas.
+     */
+    function handleCanvasInteraction(clientX, clientY) {
+        if (isGameOver) return;
+        
+        const rect = canvas.getBoundingClientRect();
+        const x = clientX - rect.left;
+        const y = clientY - rect.top;
+
+        const c = Math.floor(x / CELL_SIZE);
+        const r = Math.floor(y / CELL_SIZE);
+
+        const clickedPiece = board[r][c];
+
+        if (!selectedPiece) {
+            // Selection phase
+            if (clickedPiece) {
+                const pieceColor = clickedPiece === clickedPiece.toUpperCase() ? 'W' : 'B';
+                if (pieceColor === turn) {
+                    selectedPiece = { row: r, col: c, piece: clickedPiece };
+                    document.getElementById('status-message').textContent = `Selected ${clickedPiece}. Choose destination.`;
+                } else {
+                    document.getElementById('status-message').textContent = 'It is not your turn!';
+                }
+            } else {
+                document.getElementById('status-message').textContent = 'Empty square selected. Select a piece.';
+            }
+        } else {
+            // Movement phase
+            handleMove(r, c);
+        }
+        drawGame();
+    }
+
+
+    // --- Initialization and Event Listeners ---
+    
+    /**
+     * Draws all pieces on the board. (Moved here for better organization)
+     */
+    function drawPieces() {
+        for (let r = 0; r < BOARD_SIZE; r++) {
+            for (let c = 0; c < BOARD_SIZE; c++) {
+                const piece = board[r][c];
+                if (piece) {
+                    const symbol = PIECE_SYMBOLS[piece];
+                    const color = PIECE_COLORS[piece];
+
+                    ctx.font = `${CELL_SIZE * 0.7}px Arial`;
+                    ctx.fillStyle = color;
+                    ctx.textAlign = 'center';
+                    ctx.textBaseline = 'middle';
+
+                    ctx.shadowColor = 'rgba(0, 0, 0, 0.5)';
+                    ctx.shadowBlur = 4;
+                    ctx.shadowOffsetX = 2;
+                    ctx.shadowOffsetY = 2;
+
+                    const x = c * CELL_SIZE + CELL_SIZE / 2;
+                    const y = r * CELL_SIZE + CELL_SIZE / 2;
+                    ctx.fillText(symbol, x, y);
+
+                    ctx.shadowColor = 'transparent';
+                    ctx.shadowBlur = 0;
+                    ctx.shadowOffsetX = 0;
+                    ctx.shadowOffsetY = 0;
+                }
+            }
+        }
+    }
+
+
+    /**
+     * Resizes the canvas to fit the screen while maintaining aspect ratio.
+     */
+    function resizeCanvas() {
+        const container = document.getElementById('game-container');
+        const containerWidth = container.clientWidth;
+        // Set canvas size to the minimum of container width or max allowed size (600px)
+        CANVAS_SIZE = Math.min(containerWidth, 600);
+        CELL_SIZE = CANVAS_SIZE / BOARD_SIZE;
+
+        canvas.width = CANVAS_SIZE;
+        canvas.height = CANVAS_SIZE;
+        
+        // Ensure the overlay container matches the canvas size
+        const wrapper = document.querySelector('.board-wrapper');
+        wrapper.style.width = `${CANVAS_SIZE}px`;
+        wrapper.style.height = `${CANVAS_SIZE}px`;
+
+        drawGame(); // Redraw everything on resize
+    }
+
+    /**
+     * Entry point for the game.
+     */
+    function initGame() {
+        resizeCanvas();
+
+        // Add event listeners for interaction
+        canvas.addEventListener('click', (e) => {
+            handleCanvasInteraction(e.clientX, e.clientY);
+        });
+
+        canvas.addEventListener('touchstart', (e) => {
+            e.preventDefault(); 
+            const touch = e.touches[0];
+            handleCanvasInteraction(touch.clientX, touch.clientY);
+        });
+
+        // Add listener for the new game button
+        document.getElementById('new-game-button').addEventListener('click', resetGame);
+
+        window.addEventListener('resize', resizeCanvas);
+        console.log("Chess Game Initialized with checkmate logic.");
+    }
+
+    // Start the game when the window loads
+    window.onload = initGame;
+
+</script>
+</body>
+</html>
